@@ -86,7 +86,9 @@ export default defineConfig({
         // 追加するため、ここにも加えると同一ファイルが precache に二重登録される。
         globPatterns: ['**/*.{js,mjs,css,html,wasm,svg}'],
         // WASMファイルが大きいためキャッシュ上限を拡大
-        maximumFileSizeToCacheInBytes: 25 * 1024 * 1024, // 25MB
+        // onnxruntime-web 1.31 の ort-wasm-simd-threaded.asyncify.wasm は 25.6MiB あり、
+        // 25MiB だと precache から外れてビルドが失敗する。版が上がって少し増えても通るよう余裕を持たせる。
+        maximumFileSizeToCacheInBytes: 32 * 1024 * 1024, // 32MiB
         // Cache AI model
         runtimeCaching: [
           {
