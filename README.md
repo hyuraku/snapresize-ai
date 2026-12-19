@@ -39,9 +39,12 @@ A fully browser-based AI image processing tool. Transform images for multiple so
 
 ## Getting Started
 
+Requires Node.js 24.15 or later. If you use `nvm`, run `nvm use` to select the
+repository's Node.js version.
+
 ```bash
 # Install dependencies
-npm install
+npm ci
 
 # Start development server
 npm run dev
