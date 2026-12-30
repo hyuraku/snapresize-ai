@@ -7,6 +7,7 @@ A fully browser-based AI image processing tool. Transform images for multiple so
 ## Features
 
 - **AI Background Removal**: Uses BRIA's RMBG-1.4 via Transformers.js. The model is downloaded from the Hugging Face Hub on first use and is licensed separately from this code (see [License](#license)).
+- **Smart Crop**: Crops around the subject instead of the image center, either centered or on the rule of thirds. The subject is located with the same RMBG-1.4 model, so nothing extra is downloaded when background removal is also on. Images without a detectable subject are cropped at the center.
 - **SNS Batch Conversion**: Supports Instagram, Twitter, LinkedIn, Facebook formats
 - **Complete Local Processing**: Images are never sent to external servers
 - **Batch Processing**: Up to 50 images per batch, processed one at a time
@@ -258,7 +259,7 @@ MIT License. See [LICENSE](./LICENSE).
 ### Background removal model
 
 This app uses [BRIA's RMBG-1.4](https://huggingface.co/briaai/RMBG-1.4) for background
-removal. The model is fetched from Hugging Face at runtime and is not bundled or
+removal and for locating the subject in Smart Crop. The model is fetched from Hugging Face at runtime and is not bundled or
 redistributed by this repository; the version used is whatever revision Hugging Face serves
 for that model ID at request time, since this project does not currently pin a specific
 revision.
