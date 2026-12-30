@@ -32,6 +32,7 @@ const makeProcessed = (id: string, originalId: string): ProcessedImage => ({
   preset,
   hasWatermark: false,
   hasBackgroundRemoval: false,
+  hasSmartCrop: false,
   quality: 90,
 });
 
@@ -468,5 +469,25 @@ describe('imageStore - pixel budget', () => {
       useImageStore.getState().setCustomSize(1080, 1080);
       expect(useImageStore.getState().customSizeClamped).toBe(false);
     });
+  });
+});
+
+describe('imageStore - smart crop', () => {
+  it('keeps the chosen strategy when toggled off and on', () => {
+    const { setSmartCrop } = useImageStore.getState();
+    expect(useImageStore.getState().settings).toMatchObject({
+      enableSmartCrop: false,
+      smartCropStrategy: 'subject',
+    });
+
+    setSmartCrop(true, 'rule-of-thirds');
+    setSmartCrop(false);
+    setSmartCrop(true);
+
+    expect(useImageStore.getState().settings).toMatchObject({
+      enableSmartCrop: true,
+      smartCropStrategy: 'rule-of-thirds',
+    });
+    setSmartCrop(false, 'subject');
   });
 });

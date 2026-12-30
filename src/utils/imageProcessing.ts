@@ -6,7 +6,7 @@ import type { SNSPresetKey } from '../types';
  * 画像をリサイズする
  */
 export const resizeImage = (
-  img: HTMLImageElement,
+  img: HTMLImageElement | HTMLCanvasElement,
   targetWidth: number,
   targetHeight: number
 ): HTMLCanvasElement => {
@@ -179,6 +179,19 @@ export const imageToImageData = (img: HTMLImageElement): ImageData => {
     canvas.width = 0;
     canvas.height = 0;
   }
+};
+
+/**
+ * ImageData を同じ寸法の canvas に描く（drawImage の描画元として使う）
+ */
+export const imageDataToCanvas = (imageData: ImageData): HTMLCanvasElement => {
+  const canvas = document.createElement('canvas');
+  canvas.width = imageData.width;
+  canvas.height = imageData.height;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) throw new Error('Canvas context not available');
+  ctx.putImageData(imageData, 0, 0);
+  return canvas;
 };
 
 /**

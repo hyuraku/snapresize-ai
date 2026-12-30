@@ -14,6 +14,8 @@ const initialSettings = {
   watermarkText: '',
   watermarkPosition: 'bottomRight' as const,
   enableBackgroundRemoval: false,
+  enableSmartCrop: false,
+  smartCropStrategy: 'subject' as const,
 };
 
 describe('SettingsPanel - custom output size', () => {
