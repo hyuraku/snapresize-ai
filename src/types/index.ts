@@ -38,6 +38,8 @@ export interface ProcessedImage {
   preset: SNSPreset;
   hasWatermark: boolean;
   hasBackgroundRemoval: boolean;
+  /** 被写体に合わせて切り抜いたか（被写体が見つからず中央で切り抜いた場合は false） */
+  hasSmartCrop: boolean;
   quality: number;
 }
 
@@ -74,6 +76,19 @@ export interface ProcessingSettings {
   watermarkText: string;
   watermarkPosition: WatermarkPosition;
   enableBackgroundRemoval: boolean;
+  enableSmartCrop: boolean;
+  smartCropStrategy: SmartCropStrategy;
+}
+
+/** 被写体の置き方。subject: 中央 / rule-of-thirds: 三分割線の交点 */
+export type SmartCropStrategy = 'subject' | 'rule-of-thirds';
+
+/** 元画像から切り抜く範囲（px） */
+export interface CropRect {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
 }
 
 export type WatermarkPosition = 'bottomRight' | 'bottomLeft' | 'center' | 'topRight' | 'topLeft';
@@ -87,6 +102,9 @@ export interface ModelState {
 }
 
 // ===== Worker メッセージ =====
+/** Worker に求める結果。cutout: 背景を除去した画像 / mask: 被写体のマスクだけ */
+export type InferenceOutput = 'cutout' | 'mask';
+
 export interface WorkerMessage {
   type: 'init' | 'process' | 'progress' | 'result' | 'error';
   payload?: unknown;

@@ -3,21 +3,30 @@ import { useImageStore } from '../store/imageStore';
 import {
   blobToImage,
   imageToImageData,
+  imageDataToCanvas,
   resizeImage,
+  cropAndResize,
   addWatermark,
   canvasToBlob,
   getPresetSize,
 } from '../utils/imageProcessing';
 import { buildOutputName } from '../utils/outputNaming';
+import { findSmartCropRect } from '../utils/smartCrop';
 import { SNS_PRESETS } from '../constants/presets';
 import { MAX_INPUT_EDGE_PX, MAX_INPUT_PIXELS, formatPixels } from '../constants/limits';
 import { formatRejectionReason } from '../utils/rejectionReason';
-import type { ImageFile, ProcessedImage, ProcessingSettings, RejectionReason } from '../types';
+import type {
+  ImageFile,
+  InferenceOutput,
+  ProcessedImage,
+  ProcessingSettings,
+  RejectionReason,
+} from '../types';
 
 /** モデル準備完了を待つ上限 */
 const MODEL_READY_TIMEOUT_MS = 120000;
-/** Worker の背景除去結果を待つ上限 */
-const MASK_RESULT_TIMEOUT_MS = 60000;
+/** Worker の推論結果を待つ上限 */
+const INFERENCE_TIMEOUT_MS = 60000;
 
 /** バッチが無効化された（クリア／新バッチ開始）ことを表すエラー */
 class BatchAbortedError extends Error {
@@ -65,6 +74,9 @@ export const useImageProcessor = () => {
   const addProcessedImage = useImageStore((state) => state.addProcessedImage);
   const setModelState = useImageStore((state) => state.setModelState);
 
+  // 背景除去とスマートクロップは同じモデルを使う
+  const needsModel = settings.enableBackgroundRemoval || settings.enableSmartCrop;
+
   /** 待機中の要求とモデル待ちをすべて失敗させ、タイマーを解除する */
   const rejectAllPending = useCallback((error: Error) => {
     const requests = Array.from(pendingRequestsRef.current.values());
@@ -84,7 +96,7 @@ export const useImageProcessor = () => {
 
   // Worker の初期化
   useEffect(() => {
-    if (settings.enableBackgroundRemoval && !workerRef.current) {
+    if (needsModel && !workerRef.current) {
       modelReadyRef.current = false;
       modelErrorRef.current = null;
 
@@ -125,7 +137,7 @@ export const useImageProcessor = () => {
             clearTimeout(request.timerId);
 
             if (!payload.buffer) {
-              request.reject(new Error('背景除去の結果が空でした'));
+              request.reject(new Error('AI処理の結果が空でした'));
               break;
             }
 
@@ -186,29 +198,23 @@ export const useImageProcessor = () => {
       workerRef.current.postMessage({ type: 'init' });
     }
 
-    // 背景除去が無効になった場合はWorkerを終了
-    if (!settings.enableBackgroundRemoval && workerRef.current) {
-      workerRef.current.terminate();
-      workerRef.current = null;
-      modelReadyRef.current = false;
-      rejectAllPending(new BatchAbortedError('背景除去が無効化されました'));
-      setModelState({
-        status: 'idle',
-        progress: 0,
-        message: '',
-        device: null,
-      });
-    }
-
+    // モデルを使う機能がすべて無効になったときも、ここで Worker を終了する。
+    // クリーンアップは次の effect 本体より先に走るので、本体側では後始末できない
     return () => {
       if (workerRef.current) {
         workerRef.current.terminate();
         workerRef.current = null;
         modelReadyRef.current = false;
         rejectAllPending(new BatchAbortedError('Workerが終了しました'));
+        setModelState({
+          status: 'idle',
+          progress: 0,
+          message: '',
+          device: null,
+        });
       }
     };
-  }, [settings.enableBackgroundRemoval, setModelState, rejectAllPending]);
+  }, [needsModel, setModelState, rejectAllPending]);
 
   // バッチが無効化されたら（クリア／新バッチ開始）、待機中の要求を即座に終わらせる。
   // Worker 自体は終了しない（モデルの再ダウンロードを避けるため）。
@@ -240,40 +246,44 @@ export const useImageProcessor = () => {
     });
   }, []);
 
-  /** Worker に背景除去を依頼し、結果を Promise で受け取る（要求IDで対応付ける） */
-  const requestMask = useCallback((worker: Worker, imageData: ImageData): Promise<ImageData> => {
-    requestCounterRef.current += 1;
-    const requestId = `req-${requestCounterRef.current}`;
-    // ImageData を転送可能な形式に変換して Worker に送信
-    const buffer = imageData.data.buffer.slice(0);
+  /** Worker に推論を依頼し、結果を Promise で受け取る（要求IDで対応付ける） */
+  const requestInference = useCallback(
+    (worker: Worker, imageData: ImageData, output: InferenceOutput): Promise<ImageData> => {
+      requestCounterRef.current += 1;
+      const requestId = `req-${requestCounterRef.current}`;
+      // ImageData を転送可能な形式に変換して Worker に送信
+      const buffer = imageData.data.buffer.slice(0);
 
-    const result = new Promise<ImageData>((resolve, reject) => {
-      const request: PendingRequest<ImageData> = {
-        resolve,
-        reject,
-        timerId: setTimeout(() => {
-          pendingRequestsRef.current.delete(requestId);
-          reject(new Error('背景除去処理がタイムアウトしました'));
-        }, MASK_RESULT_TIMEOUT_MS),
-      };
-      pendingRequestsRef.current.set(requestId, request);
-    });
+      const result = new Promise<ImageData>((resolve, reject) => {
+        const request: PendingRequest<ImageData> = {
+          resolve,
+          reject,
+          timerId: setTimeout(() => {
+            pendingRequestsRef.current.delete(requestId);
+            reject(new Error('AI処理がタイムアウトしました'));
+          }, INFERENCE_TIMEOUT_MS),
+        };
+        pendingRequestsRef.current.set(requestId, request);
+      });
 
-    worker.postMessage(
-      {
-        type: 'process',
-        payload: {
-          width: imageData.width,
-          height: imageData.height,
-          buffer,
-          id: requestId,
+      worker.postMessage(
+        {
+          type: 'process',
+          payload: {
+            width: imageData.width,
+            height: imageData.height,
+            buffer,
+            id: requestId,
+            output,
+          },
         },
-      },
-      [buffer]
-    );
+        [buffer]
+      );
 
-    return result;
-  }, []);
+      return result;
+    },
+    []
+  );
 
   // 単一画像を処理
   const processFile = useCallback(
@@ -345,9 +355,10 @@ export const useImageProcessor = () => {
 
         setStatus('processing', 20);
 
-        // 背景除去が有効な場合
-        let maskData: ImageData | undefined;
-        if (activeSettings.enableBackgroundRemoval && workerRef.current) {
+        // 背景除去またはスマートクロップが有効な場合
+        const { enableBackgroundRemoval, enableSmartCrop, smartCropStrategy } = activeSettings;
+        let inferred: ImageData | undefined;
+        if ((enableBackgroundRemoval || enableSmartCrop) && workerRef.current) {
           // モデル準備完了まで待機。初期化エラー・中断時は即座に reject される
           await waitForModelReady();
           assertValid();
@@ -359,7 +370,12 @@ export const useImageProcessor = () => {
 
           const worker = workerRef.current;
           if (!worker) throw new Error('Workerが利用できません');
-          maskData = await requestMask(worker, imageData);
+          // 両方有効なら推論は 1 回で済む（背景除去画像のアルファ値がマスクを兼ねる）
+          inferred = await requestInference(
+            worker,
+            imageData,
+            enableBackgroundRemoval ? 'cutout' : 'mask'
+          );
           assertValid();
           setStatus('processing', 70);
         }
@@ -373,51 +389,27 @@ export const useImageProcessor = () => {
           activeSettings.customHeight
         );
 
-        let canvas: HTMLCanvasElement;
+        // 被写体が見つからなければ null になり、通常の中央切り抜きに進む
+        const cropRect =
+          enableSmartCrop && inferred
+            ? findSmartCropRect(inferred, naturalWidth, naturalHeight, {
+                strategy: smartCropStrategy,
+                targetWidth: width,
+                targetHeight: height,
+              })
+            : null;
 
-        if (maskData) {
-          // 背景除去済みの場合はマスク画像を使用
-          canvas = document.createElement('canvas');
-          canvas.width = width;
-          canvas.height = height;
-          const ctx = canvas.getContext('2d', { alpha: true });
-          if (!ctx) throw new Error('Canvas context not available');
-
-          // キャンバスを透明でクリア
-          ctx.clearRect(0, 0, width, height);
-
-          // マスク適用済みの画像をキャンバスに描画
-          const tempCanvas = document.createElement('canvas');
-          tempCanvas.width = maskData.width;
-          tempCanvas.height = maskData.height;
-          const tempCtx = tempCanvas.getContext('2d', { alpha: true });
-          if (!tempCtx) throw new Error('Temp canvas context not available');
-          tempCtx.putImageData(maskData, 0, 0);
-
-          // リサイズして描画
-          const imgRatio = maskData.width / maskData.height;
-          const canvasRatio = width / height;
-          let drawWidth: number, drawHeight: number, offsetX: number, offsetY: number;
-
-          if (imgRatio > canvasRatio) {
-            drawHeight = height;
-            drawWidth = drawHeight * imgRatio;
-            offsetX = (width - drawWidth) / 2;
-            offsetY = 0;
-          } else {
-            drawWidth = width;
-            drawHeight = drawWidth / imgRatio;
-            offsetX = 0;
-            offsetY = (height - drawHeight) / 2;
-          }
-
-          ctx.drawImage(tempCanvas, offsetX, offsetY, drawWidth, drawHeight);
+        // 描画元: 背景除去が有効なら除去済みの画像、そうでなければ元画像
+        const cutoutCanvas =
+          enableBackgroundRemoval && inferred ? imageDataToCanvas(inferred) : null;
+        const source = cutoutCanvas ?? img;
+        const canvas = cropRect
+          ? cropAndResize(source, cropRect, width, height)
+          : resizeImage(source, width, height);
+        if (cutoutCanvas) {
           // 原寸の一時 canvas を抱え続けない
-          tempCanvas.width = 0;
-          tempCanvas.height = 0;
-        } else {
-          // 通常のリサイズ
-          canvas = resizeImage(img, width, height);
+          cutoutCanvas.width = 0;
+          cutoutCanvas.height = 0;
         }
 
         setStatus('processing', 85);
@@ -454,6 +446,7 @@ export const useImageProcessor = () => {
           preset,
           hasWatermark: activeSettings.enableWatermark,
           hasBackgroundRemoval: activeSettings.enableBackgroundRemoval,
+          hasSmartCrop: cropRect !== null,
           quality: activeSettings.quality,
         };
 
@@ -474,7 +467,7 @@ export const useImageProcessor = () => {
         return null;
       }
     },
-    [updateFileStatus, addProcessedImage, waitForModelReady, requestMask]
+    [updateFileStatus, addProcessedImage, waitForModelReady, requestInference]
   );
 
   // バッチ処理

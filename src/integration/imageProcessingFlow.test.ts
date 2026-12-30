@@ -44,6 +44,7 @@ const makeProcessed = (inputName: string, index: number): ProcessedImage => ({
   preset,
   hasWatermark: false,
   hasBackgroundRemoval: false,
+  hasSmartCrop: false,
   quality: 90,
 });
 

@@ -6,6 +6,7 @@ import type {
   ModelState,
   RejectedFile,
   RejectionReason,
+  SmartCropStrategy,
   SNSPresetKey,
   WatermarkPosition,
 } from '../types';
@@ -69,6 +70,7 @@ interface ImageStore {
   setQuality: (quality: number) => void;
   setWatermark: (enabled: boolean, text?: string, position?: WatermarkPosition) => void;
   setBackgroundRemoval: (enabled: boolean) => void;
+  setSmartCrop: (enabled: boolean, strategy?: SmartCropStrategy) => void;
 
   // Model state
   setModelState: (state: Partial<ModelState>) => void;
@@ -96,6 +98,8 @@ const initialSettings: ProcessingSettings = {
   watermarkText: '',
   watermarkPosition: 'bottomRight',
   enableBackgroundRemoval: false,
+  enableSmartCrop: false,
+  smartCropStrategy: 'subject',
 };
 
 // バッチ ID は「同一セッション内で絶対に重複しない」ことだけが要件なので、
@@ -337,6 +341,16 @@ export const useImageStore = create<ImageStore>((set, get) => ({
   setBackgroundRemoval: (enabled: boolean) => {
     set((state) => ({
       settings: { ...state.settings, enableBackgroundRemoval: enabled },
+    }));
+  },
+
+  setSmartCrop: (enabled: boolean, strategy?: SmartCropStrategy) => {
+    set((state) => ({
+      settings: {
+        ...state.settings,
+        enableSmartCrop: enabled,
+        smartCropStrategy: strategy ?? state.settings.smartCropStrategy,
+      },
     }));
   },
 

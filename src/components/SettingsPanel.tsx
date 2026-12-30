@@ -1,5 +1,6 @@
 import {
   ChevronDown,
+  Crop,
   Sparkles,
   Type,
   SlidersHorizontal,
@@ -14,7 +15,12 @@ import { capabilityDetector } from '../lib/capabilityDetector';
 import { getTranslation } from '../constants/translations';
 import { SNS_PRESETS, PRESET_GROUPS } from '../constants/presets';
 import { MAX_OUTPUT_PX, MIN_OUTPUT_PX, clampOutputSize } from '../constants/limits';
-import type { SNSPresetKey, WatermarkPosition } from '../types';
+import type { SmartCropStrategy, SNSPresetKey, WatermarkPosition } from '../types';
+
+const SMART_CROP_STRATEGIES: Array<{ value: SmartCropStrategy; labelKey: string }> = [
+  { value: 'subject', labelKey: 'smartCropStrategySubject' },
+  { value: 'rule-of-thirds', labelKey: 'smartCropStrategyRuleOfThirds' },
+];
 
 interface SettingsPanelProps {
   lang?: 'ja' | 'en';
@@ -33,6 +39,7 @@ export const SettingsPanel = ({ lang = 'ja' }: SettingsPanelProps) => {
   const setQuality = useImageStore((state) => state.setQuality);
   const setWatermark = useImageStore((state) => state.setWatermark);
   const setBackgroundRemoval = useImageStore((state) => state.setBackgroundRemoval);
+  const setSmartCrop = useImageStore((state) => state.setSmartCrop);
 
   const getPresetLabel = (): string => {
     const preset = SNS_PRESETS[settings.preset];
@@ -42,6 +49,7 @@ export const SettingsPanel = ({ lang = 'ja' }: SettingsPanelProps) => {
   const getSummary = (): string => {
     const parts = [getPresetLabel(), `${settings.quality}%`];
     if (settings.enableBackgroundRemoval) parts.push(lang === 'ja' ? '背景除去' : 'BG Removal');
+    if (settings.enableSmartCrop) parts.push(t('smartCropLabel'));
     if (settings.enableWatermark) parts.push(t('watermarkWith'));
     return parts.join(' / ');
   };
@@ -88,6 +96,41 @@ export const SettingsPanel = ({ lang = 'ja' }: SettingsPanelProps) => {
       commitCustomSize();
     }
   };
+
+  // モデルのダウンロード案内と読み込み状況。モデルを使う機能のカードに出す
+  const modelInfo = (
+    <>
+      <p className="text-xs text-amber-700 bg-amber-50 border border-amber-200 rounded-lg px-3 py-2">
+        {t('bgRemovalNote').replace(
+          '{size}',
+          capabilityDetector.getModelSizeLabel(capabilityInfo?.dtype)
+        )}
+      </p>
+      {modelState.status === 'loading' && (
+        <div className="space-y-2" data-testid="modelStatus">
+          <div className="flex items-center gap-2 text-xs text-(--color-coral)">
+            <div className="h-2 w-2 rounded-full bg-(--color-coral) animate-pulse-soft" />
+            {modelState.message}
+          </div>
+          <div className="progress-bar">
+            <div className="progress-fill" style={{ width: `${modelState.progress}%` }} />
+          </div>
+        </div>
+      )}
+      {modelState.status === 'ready' && (
+        <p
+          className="text-xs text-(--color-sage) flex items-center gap-1.5 font-medium"
+          data-testid="modelReady"
+        >
+          <span className="h-2 w-2 rounded-full bg-(--color-sage)" />
+          {t('modelReady')}
+        </p>
+      )}
+      {modelState.status === 'error' && (
+        <p className="text-xs text-red-500">{modelState.message}</p>
+      )}
+    </>
+  );
 
   return (
     <div className="rounded-2xl border-2 border-(--color-sand) bg-gradient-to-br from-white to-(--color-cream) p-6">
@@ -246,37 +289,7 @@ export const SettingsPanel = ({ lang = 'ja' }: SettingsPanelProps) => {
                   }}
                 />
               </label>
-              {settings.enableBackgroundRemoval && (
-                <p className="text-xs text-amber-700 bg-amber-50 border border-amber-200 rounded-lg px-3 py-2">
-                  {t('bgRemovalNote').replace(
-                    '{size}',
-                    capabilityDetector.getModelSizeLabel(capabilityInfo?.dtype)
-                  )}
-                </p>
-              )}
-              {modelState.status === 'loading' && (
-                <div className="space-y-2" data-testid="modelStatus">
-                  <div className="flex items-center gap-2 text-xs text-(--color-coral)">
-                    <div className="h-2 w-2 rounded-full bg-(--color-coral) animate-pulse-soft" />
-                    {modelState.message}
-                  </div>
-                  <div className="progress-bar">
-                    <div className="progress-fill" style={{ width: `${modelState.progress}%` }} />
-                  </div>
-                </div>
-              )}
-              {modelState.status === 'ready' && (
-                <p
-                  className="text-xs text-(--color-sage) flex items-center gap-1.5 font-medium"
-                  data-testid="modelReady"
-                >
-                  <span className="h-2 w-2 rounded-full bg-(--color-sage)" />
-                  {t('modelReady')}
-                </p>
-              )}
-              {modelState.status === 'error' && (
-                <p className="text-xs text-red-500">{modelState.message}</p>
-              )}
+              {settings.enableBackgroundRemoval && modelInfo}
             </div>
 
             {/* Watermark */}
@@ -356,6 +369,62 @@ export const SettingsPanel = ({ lang = 'ja' }: SettingsPanelProps) => {
                 </div>
               )}
             </div>
+          </div>
+
+          {/* Smart Crop */}
+          <div className="rounded-xl border-2 border-(--color-sand) bg-white p-4 space-y-3">
+            <div className="flex items-center gap-2">
+              <Crop className="h-4 w-4 text-(--color-coral)" />
+              <p className="text-sm font-bold text-(--color-navy)">{t('smartCropLabel')}</p>
+            </div>
+            <label className="flex cursor-pointer items-center justify-between rounded-lg border border-(--color-sand) bg-(--color-cream)/50 px-4 py-3 transition hover:bg-(--color-cream) group">
+              <span className="text-sm text-(--color-navy)">{t('smartCropToggle')}</span>
+              <button
+                type="button"
+                role="switch"
+                aria-checked={settings.enableSmartCrop}
+                aria-label={t('smartCropToggle')}
+                data-testid="smartCropToggle"
+                className={`toggle-switch ${settings.enableSmartCrop ? 'active' : ''}`}
+                onClick={(e) => {
+                  e.preventDefault();
+                  setSmartCrop(!settings.enableSmartCrop);
+                }}
+              />
+            </label>
+            {settings.enableSmartCrop && (
+              <div className="space-y-3" data-testid="smartCropOptions">
+                <div
+                  className="grid grid-cols-2 gap-1.5"
+                  role="radiogroup"
+                  aria-label={t('smartCropLabel')}
+                >
+                  {SMART_CROP_STRATEGIES.map(({ value, labelKey }) => (
+                    <label
+                      key={value}
+                      className={`flex cursor-pointer items-center justify-center rounded-lg border-2 py-1.5 text-xs font-medium transition-all ${
+                        settings.smartCropStrategy === value
+                          ? 'border-(--color-coral) bg-(--color-coral)/10 text-(--color-coral)'
+                          : 'border-(--color-sand) text-(--color-navy-light) hover:border-(--color-coral)/30'
+                      }`}
+                    >
+                      <input
+                        type="radio"
+                        name="smartCropStrategy"
+                        value={value}
+                        checked={settings.smartCropStrategy === value}
+                        onChange={() => setSmartCrop(true, value)}
+                        className="sr-only"
+                      />
+                      {t(labelKey)}
+                    </label>
+                  ))}
+                </div>
+                <p className="text-xs text-(--color-navy-light)">{t('smartCropFallbackNote')}</p>
+              </div>
+            )}
+            {/* 背景除去と同じモデルなので、両方有効なら案内は背景除去側にだけ出す */}
+            {settings.enableSmartCrop && !settings.enableBackgroundRemoval && modelInfo}
           </div>
 
           {/* Quality */}

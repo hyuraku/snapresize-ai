@@ -2,7 +2,13 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { act, renderHook, waitFor } from '@testing-library/react';
 import { useImageStore } from '../store/imageStore';
 import { useImageProcessor } from './useImageProcessor';
-import { blobToImage, imageToImageData } from '../utils/imageProcessing';
+import {
+  blobToImage,
+  canvasToBlob,
+  cropAndResize,
+  imageToImageData,
+  resizeImage,
+} from '../utils/imageProcessing';
 import { MAX_INPUT_EDGE_PX } from '../constants/limits';
 import type { ImageFile } from '../types';
 
@@ -39,6 +45,8 @@ vi.mock('../utils/imageProcessing', () => ({
   blobToImage: vi.fn(async () => ({ width: 800, height: 600 }) as unknown as HTMLImageElement),
   imageToImageData: vi.fn(() => new ImageData(new Uint8ClampedArray(4 * 4 * 4), 4, 4)),
   resizeImage: vi.fn(() => document.createElement('canvas')),
+  cropAndResize: vi.fn(() => document.createElement('canvas')),
+  imageDataToCanvas: vi.fn(() => document.createElement('canvas')),
   addWatermark: vi.fn(),
   applyBackgroundRemoval: vi.fn(),
   canvasToBlob: vi.fn(async () => {
@@ -58,7 +66,13 @@ vi.mock('../utils/imageProcessing', () => ({
 // ---------------------------------------------------------------------------
 interface PostedMessage {
   type: string;
-  payload?: { id?: string; width?: number; height?: number; buffer?: ArrayBuffer };
+  payload?: {
+    id?: string;
+    width?: number;
+    height?: number;
+    buffer?: ArrayBuffer;
+    output?: string;
+  };
 }
 
 class FakeWorker {
@@ -213,6 +227,8 @@ describe('useImageProcessor - batch lifecycle', () => {
         watermarkText: '',
         watermarkPosition: 'bottomRight',
         enableBackgroundRemoval: false,
+        enableSmartCrop: false,
+        smartCropStrategy: 'subject',
       },
     });
   });
@@ -709,6 +725,133 @@ describe('useImageProcessor - batch lifecycle', () => {
     // Blob からのデコードは 1 回だけ。ImageData は同じ画像から作る
     expect(vi.mocked(blobToImage)).toHaveBeenCalledTimes(1);
     expect(vi.mocked(imageToImageData)).toHaveBeenCalledTimes(1);
+
+    unmount();
+  });
+
+  // -------------------------------------------------------------------------
+  // スマートクロップ（モックの画像は 800x600、出力は 1080x1080）
+  // -------------------------------------------------------------------------
+
+  /** 右端 1/4 だけが被写体の 4x4 マスク。画像座標では x=600〜800 */
+  const subjectOnTheRight = (id: string) => {
+    const data = new Uint8ClampedArray(4 * 4 * 4);
+    for (let y = 0; y < 4; y++) data[(y * 4 + 3) * 4 + 3] = 255;
+    return { type: 'result', payload: { id, width: 4, height: 4, buffer: data.buffer } };
+  };
+  const EXPECTED_CROP = { x: 200, y: 0, width: 600, height: 600 };
+
+  /** 1 枚を処理し、Worker への要求を返す */
+  const processOne = async (
+    respond: (id: string) => unknown
+  ): Promise<{ request: PostedMessage; unmount: () => void }> => {
+    seedFiles(1);
+    vi.mocked(cropAndResize).mockClear();
+    vi.mocked(resizeImage).mockClear();
+    vi.mocked(canvasToBlob).mockClear();
+    const { result, unmount } = renderHook(() => useImageProcessor());
+    let running!: Promise<void>;
+    await act(async () => {
+      running = result.current.processAll();
+    });
+    await emitModelReady();
+    await waitFor(() => expect(currentWorker().processMessages).toHaveLength(1));
+    const request = currentWorker().processMessages[0]!;
+    await act(async () => {
+      currentWorker().emit(respond(request.payload!.id!));
+      await running;
+    });
+    return { request, unmount };
+  };
+
+  it('crops the original image around the subject without removing the background', async () => {
+    useImageStore.getState().setSmartCrop(true);
+    const { request, unmount } = await processOne(subjectOnTheRight);
+
+    expect(request.payload?.output).toBe('mask');
+    expect(cropAndResize).toHaveBeenCalledTimes(1);
+    const [source, rect, width, height] = vi.mocked(cropAndResize).mock.calls[0]!;
+    expect(source).toMatchObject({ width: 800, height: 600 }); // 元画像
+    expect([rect, width, height]).toEqual([EXPECTED_CROP, 1080, 1080]);
+    // 背景は残るので JPEG のまま
+    expect(vi.mocked(canvasToBlob).mock.calls[0]?.[2]).toBe(false);
+    expect(useImageStore.getState().processed[0]).toMatchObject({
+      name: 'file-1_instagram-square.jpg',
+      hasSmartCrop: true,
+      hasBackgroundRemoval: false,
+    });
+
+    unmount();
+  });
+
+  it('runs a single inference when background removal is enabled as well', async () => {
+    setBackgroundRemoval(true);
+    useImageStore.getState().setSmartCrop(true);
+    const { request, unmount } = await processOne(subjectOnTheRight);
+
+    expect(request.payload?.output).toBe('cutout');
+    expect(currentWorker().processMessages).toHaveLength(1);
+    const [source, rect] = vi.mocked(cropAndResize).mock.calls[0]!;
+    expect(source).toBeInstanceOf(HTMLCanvasElement); // 背景除去済みの画像
+    expect(rect).toEqual(EXPECTED_CROP);
+    expect(useImageStore.getState().processed[0]).toMatchObject({
+      name: 'file-1_instagram-square.png',
+      hasSmartCrop: true,
+      hasBackgroundRemoval: true,
+    });
+
+    unmount();
+  });
+
+  it('falls back to the normal center crop when no subject is found', async () => {
+    useImageStore.getState().setSmartCrop(true);
+    const { unmount } = await processOne(maskResultPayload); // アルファがすべて 0
+
+    expect(cropAndResize).not.toHaveBeenCalled();
+    expect(resizeImage).toHaveBeenCalledTimes(1);
+    const state = useImageStore.getState();
+    expect(state.files[0]?.status).toBe('completed');
+    expect(state.processed[0]?.hasSmartCrop).toBe(false);
+
+    unmount();
+  });
+
+  it('keeps the loaded model while either feature is enabled', () => {
+    setBackgroundRemoval(true);
+    const { unmount } = renderHook(() => useImageProcessor());
+    const worker = currentWorker();
+
+    act(() => useImageStore.getState().setSmartCrop(true));
+    act(() => useImageStore.getState().setBackgroundRemoval(false));
+    expect(FakeWorker.instances).toHaveLength(1);
+    expect(worker.terminated).toBe(false);
+
+    act(() => useImageStore.getState().setSmartCrop(false));
+    expect(worker.terminated).toBe(true);
+
+    unmount();
+  });
+
+  it('clears the loading status when the feature is turned off before the model is ready', () => {
+    setBackgroundRemoval(true);
+    const { unmount } = renderHook(() => useImageProcessor());
+    act(() =>
+      currentWorker().emit({
+        type: 'progress',
+        payload: { status: 'loading', progress: 10, message: 'モデルをダウンロード中...' },
+      })
+    );
+    expect(useImageStore.getState().modelState.status).toBe('loading');
+
+    act(() => useImageStore.getState().setBackgroundRemoval(false));
+
+    expect(currentWorker().terminated).toBe(true);
+    expect(useImageStore.getState().modelState).toEqual({
+      status: 'idle',
+      progress: 0,
+      message: '',
+      device: null,
+    });
 
     unmount();
   });
