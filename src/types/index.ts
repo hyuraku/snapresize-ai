@@ -98,6 +98,9 @@ export interface ModelState {
 }
 
 // ===== Worker メッセージ =====
+/** Worker に求める結果。cutout: 背景を除去した画像 / mask: 被写体のマスクだけ */
+export type InferenceOutput = 'cutout' | 'mask';
+
 export interface WorkerMessage {
   type: 'init' | 'process' | 'progress' | 'result' | 'error';
   payload?: unknown;

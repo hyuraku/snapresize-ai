@@ -7,6 +7,7 @@ import ortWasmUrl from 'onnxruntime-web/ort-wasm-simd-threaded.asyncify.wasm?url
 import ortMjsUrl from 'onnxruntime-web/ort-wasm-simd-threaded.asyncify.mjs?url';
 import { capabilityDetector, type ModelDtype } from '../lib/capabilityDetector';
 import { cleanupStaleModelCache } from '../lib/modelCacheCleaner';
+import type { InferenceOutput } from '../types';
 
 // Hugging Face Hub からモデルをダウンロードするように設定
 env.allowLocalModels = false;
@@ -99,8 +100,33 @@ const initModel = async () => {
   }
 };
 
-// 画像から背景を除去
-const processImage = async (width: number, height: number, buffer: ArrayBuffer, id: string) => {
+/** モデルの出力値（0-1）をアルファ値（0-255）に変換する */
+const toAlpha = (value: number): number => Math.round(Math.max(0, Math.min(1, value)) * 255);
+
+/** ImageData を転送可能な形式に変換して結果を返す */
+const postResult = (id: string, imageData: ImageData): void => {
+  const buffer = imageData.data.buffer.slice(0);
+  self.postMessage(
+    {
+      type: 'result',
+      payload: { id, width: imageData.width, height: imageData.height, buffer },
+    },
+    [buffer]
+  );
+};
+
+/**
+ * 被写体を推論し、output に応じた画像を返す。
+ * - cutout: 元画像に背景除去を適用したもの（元画像と同じ寸法）
+ * - mask: 被写体のマスクだけ（モデルの出力寸法。アルファ値だけを使う）
+ */
+const processImage = async (
+  width: number,
+  height: number,
+  buffer: ArrayBuffer,
+  id: string,
+  output: InferenceOutput
+) => {
   if (!model || !processor) {
     self.postMessage({
       type: 'error',
@@ -161,7 +187,7 @@ const processImage = async (width: number, height: number, buffer: ArrayBuffer, 
     });
 
     // モデルで推論
-    const { output } = await model({ input: pixel_values });
+    const { output: prediction } = await model({ input: pixel_values });
 
     self.postMessage({
       type: 'progress',
@@ -175,9 +201,21 @@ const processImage = async (width: number, height: number, buffer: ArrayBuffer, 
 
     // マスクを取得
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    const maskData = (output as any).tolist()[0][0];
+    const maskData = (prediction as any).tolist()[0][0];
     const maskHeight = maskData.length;
     const maskWidth = maskData[0].length;
+
+    if (output === 'mask') {
+      // 位置を知るだけなら原寸は要らない。原寸に広げると 40MP の画像で 160MB になる
+      const mask = new ImageData(maskWidth, maskHeight);
+      for (let y = 0; y < maskHeight; y++) {
+        for (let x = 0; x < maskWidth; x++) {
+          mask.data[(y * maskWidth + x) * 4 + 3] = toAlpha(maskData[y][x]);
+        }
+      }
+      postResult(id, mask);
+      return;
+    }
 
     // 元画像にマスクを適用
     const outputCanvas = new OffscreenCanvas(imageData.width, imageData.height);
@@ -198,10 +236,7 @@ const processImage = async (width: number, height: number, buffer: ArrayBuffer, 
         const maskY = Math.min(Math.floor(y / scaleY), maskHeight - 1);
         const outputIndex = (y * imageData.width + x) * 4;
 
-        // マスクの値を0-255に変換してアルファに適用
-        const maskValue = maskData[maskY][maskX];
-        const alpha = Math.round(Math.max(0, Math.min(1, maskValue)) * 255);
-        outputImageData.data[outputIndex + 3] = alpha;
+        outputImageData.data[outputIndex + 3] = toAlpha(maskData[maskY][maskX]);
       }
     }
 
@@ -210,20 +245,7 @@ const processImage = async (width: number, height: number, buffer: ArrayBuffer, 
       width: outputImageData.width,
       height: outputImageData.height,
     });
-    // ImageData を転送可能な形式に変換
-    const resultBuffer = outputImageData.data.buffer.slice(0);
-    self.postMessage(
-      {
-        type: 'result',
-        payload: {
-          id,
-          width: outputImageData.width,
-          height: outputImageData.height,
-          buffer: resultBuffer,
-        },
-      },
-      [resultBuffer]
-    );
+    postResult(id, outputImageData);
   } catch (error) {
     self.postMessage({
       type: 'error',
@@ -252,7 +274,13 @@ self.onmessage = async (e: MessageEvent) => {
     case 'process':
       if (payload?.buffer && payload?.id && payload?.width && payload?.height) {
         console.log('[Worker] processImage開始');
-        await processImage(payload.width, payload.height, payload.buffer, payload.id);
+        await processImage(
+          payload.width,
+          payload.height,
+          payload.buffer,
+          payload.id,
+          payload.output
+        );
         console.log('[Worker] processImage完了');
       } else {
         console.error('[Worker] Invalid payload:', payload);
