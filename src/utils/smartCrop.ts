@@ -10,6 +10,10 @@ import type { CropRect, SmartCropStrategy } from '../types';
 const ALPHA_THRESHOLD = 128;
 /** 被写体の画素がこの割合に満たなければ、ノイズとみなして未検出にする */
 const MIN_FOREGROUND_RATIO = 0.001;
+/** 位置の計算に使う格子の最大の細かさ。マスクが大きければ間引く */
+const MAX_GRID_SIZE = 256;
+/** 最大の塊に対してこの割合に満たない塊は、被写体ではなく推論のゴミとみなす */
+const MIN_PART_RATIO = 0.01;
 /** 被写体の周囲に残す余白（画像の短辺に対する比率） */
 const MARGIN_RATIO = 0.05;
 
@@ -31,6 +35,57 @@ export interface SmartCropOptions {
 const clamp = (value: number, min: number, max: number): number =>
   Math.max(min, Math.min(value, max));
 
+/** つながった画素の塊。座標は格子の添字 */
+interface Part {
+  count: number;
+  sumX: number;
+  sumY: number;
+  minX: number;
+  minY: number;
+  maxX: number;
+  maxY: number;
+}
+
+const mergeParts = (a: Part, b: Part): Part => ({
+  count: a.count + b.count,
+  sumX: a.sumX + b.sumX,
+  sumY: a.sumY + b.sumY,
+  minX: Math.min(a.minX, b.minX),
+  minY: Math.min(a.minY, b.minY),
+  maxX: Math.max(a.maxX, b.maxX),
+  maxY: Math.max(a.maxY, b.maxY),
+});
+
+/** 上下左右につながったマスをまとめる。filled は処理済みのマスを消しながら使う */
+const collectParts = (filled: Uint8Array, columns: number, rows: number): Part[] => {
+  const parts: Part[] = [];
+  const stack: number[] = [];
+  const visit = (index: number): void => {
+    if (!filled[index]) return;
+    filled[index] = 0;
+    stack.push(index);
+  };
+
+  for (let start = 0; start < filled.length; start++) {
+    if (!filled[start]) continue;
+    let part: Part | null = null;
+    visit(start);
+    while (stack.length > 0) {
+      const index = stack.pop()!;
+      const x = index % columns;
+      const y = Math.floor(index / columns);
+      const cell: Part = { count: 1, sumX: x, sumY: y, minX: x, minY: y, maxX: x, maxY: y };
+      part = part ? mergeParts(part, cell) : cell;
+      if (x > 0) visit(index - 1);
+      if (x < columns - 1) visit(index + 1);
+      if (y > 0) visit(index - columns);
+      if (y < rows - 1) visit(index + columns);
+    }
+    if (part) parts.push(part);
+  }
+  return parts;
+};
+
 /**
  * マスクのアルファ値から被写体の重心と外接矩形を求める。
  * マスクの解像度は画像と違っていてよい（モデルは縦横を独立に伸縮するので、軸ごとに換算する）。
@@ -42,33 +97,29 @@ export const locateSubject = (
   imageHeight: number
 ): Subject | null => {
   const { width, height, data } = mask;
-  let count = 0;
-  let sumX = 0;
-  let sumY = 0;
-  let minX = width;
-  let minY = height;
-  let maxX = -1;
-  let maxY = -1;
-
-  for (let y = 0; y < height; y++) {
-    for (let x = 0; x < width; x++) {
-      if (data[(y * width + x) * 4 + 3]! < ALPHA_THRESHOLD) continue;
-      count++;
-      sumX += x;
-      sumY += y;
-      if (x < minX) minX = x;
-      if (x > maxX) maxX = x;
-      if (y < minY) minY = y;
-      if (y > maxY) maxY = y;
+  const columns = Math.min(width, MAX_GRID_SIZE);
+  const rows = Math.min(height, MAX_GRID_SIZE);
+  const filled = new Uint8Array(columns * rows);
+  for (let row = 0; row < rows; row++) {
+    const y = Math.floor(((row + 0.5) * height) / rows);
+    for (let column = 0; column < columns; column++) {
+      const x = Math.floor(((column + 0.5) * width) / columns);
+      if (data[(y * width + x) * 4 + 3]! >= ALPHA_THRESHOLD) filled[row * columns + column] = 1;
     }
   }
 
-  if (count === 0 || count < width * height * MIN_FOREGROUND_RATIO) return null;
+  // 推論結果には、離れた場所に数画素のゴミが混ざる。外接矩形は 1 画素でも広がるので先に除く
+  const parts = collectParts(filled, columns, rows);
+  const largest = parts.reduce((max, part) => Math.max(max, part.count), 0);
+  const subjectParts = parts.filter((part) => part.count >= largest * MIN_PART_RATIO);
+  if (subjectParts.length === 0) return null;
+  const { count, sumX, sumY, minX, minY, maxX, maxY } = subjectParts.reduce(mergeParts);
+  if (count < columns * rows * MIN_FOREGROUND_RATIO) return null;
 
-  const scaleX = imageWidth / width;
-  const scaleY = imageHeight / height;
+  const scaleX = imageWidth / columns;
+  const scaleY = imageHeight / rows;
   return {
-    // 画素の中心は添字 + 0.5
+    // マスの中心は添字 + 0.5
     centerX: (sumX / count + 0.5) * scaleX,
     centerY: (sumY / count + 0.5) * scaleY,
     bounds: {
@@ -144,10 +195,16 @@ export const computeSmartCropRect = (
   const width = clamp(Math.round(cropWidth), 1, imageWidth);
   const height = clamp(Math.round(cropWidth / ratio), 1, imageHeight);
 
+  // 縦に収まらないときは上端を優先する。人物の重心は胴体に寄るため、重心に合わせると頭が切れる。
+  // ただし下端が画像の外へ続く縦長の被写体（バストアップなど）は頭が大きく、上端に揃えると
+  // 目から上しか入らない。上端から幅と同じ高さまでを主役とみなし、その中央に合わせる
+  const isCloseUp =
+    bounds.height > bounds.width && bounds.y + bounds.height >= imageHeight - margin;
+  const closeUpShift = isCloseUp ? Math.max(0, (bounds.width - height) / 2) : 0;
+
   return {
     x: placeWindow(xAxis, width, centerX - width / 2),
-    // 縦に収まらないときは上端を優先する。人物の重心は胴体に寄るため、重心に合わせると頭が切れる
-    y: placeWindow(yAxis, height, yAxis.from),
+    y: placeWindow(yAxis, height, yAxis.from + closeUpShift),
     width,
     height,
   };

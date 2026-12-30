@@ -93,14 +93,47 @@ describe('locateSubject', () => {
     ).not.toBeNull();
   });
 
-  it('ignores a few stray pixels', () => {
+  it('returns null when only a few stray pixels are found', () => {
     expect(locateSubject(makeMask(100, 100, inside(0, 0, 3, 3)), 100, 100)).toBeNull();
+  });
+
+  it('ignores specks far away from the subject', () => {
+    // 実際のモデル出力で、離れた 3 画素が外接矩形を画像の反対側まで広げた
+    const subject = inside(70, 50, 90, 90);
+    const speck = inside(5, 5, 7, 7);
+    const clean = locateSubject(makeMask(100, 100, subject), 100, 100);
+    const noisy = locateSubject(
+      makeMask(100, 100, (x, y) => subject(x, y) || speck(x, y)),
+      100,
+      100
+    );
+    expect(noisy).toEqual(clean);
+  });
+
+  it('keeps every subject when there is more than one', () => {
+    const left = inside(10, 40, 30, 80);
+    const right = inside(70, 50, 80, 80);
+    const subject = locateSubject(
+      makeMask(100, 100, (x, y) => left(x, y) || right(x, y)),
+      100,
+      100
+    );
+    expect(subject?.bounds).toEqual({ x: 10, y: 40, width: 70, height: 40 });
+  });
+
+  it('samples a mask larger than the grid', () => {
+    const subject = locateSubject(makeMask(1024, 512, inside(256, 128, 512, 384)), 1024, 512);
+    expect(subject).toEqual({
+      centerX: 384,
+      centerY: 256,
+      bounds: { x: 256, y: 128, width: 256, height: 256 },
+    });
   });
 });
 
 describe('findSmartCropRect', () => {
   it('centers the crop on an off-center subject', () => {
-    const mask = makeMask(1000, 1000, inside(650, 450, 750, 550));
+    const mask = makeMask(100, 100, inside(65, 45, 75, 55));
     const rect = findSmartCropRect(mask, 1000, 1000, {
       strategy: 'subject',
       targetWidth: 300,
@@ -110,7 +143,7 @@ describe('findSmartCropRect', () => {
   });
 
   it('places the subject on the nearest third lines', () => {
-    const mask = makeMask(1000, 1000, inside(250, 650, 350, 750));
+    const mask = makeMask(100, 100, inside(25, 65, 35, 75));
     const rect = findSmartCropRect(mask, 1000, 1000, {
       strategy: 'rule-of-thirds',
       targetWidth: 300,
@@ -165,7 +198,7 @@ describe('findSmartCropRect', () => {
 
   it('keeps the top of a subject that is too tall for the output', () => {
     // 縦長写真の立ち姿 → 横長プリセット。重心や画像中央に合わせると頭が切れる
-    const mask = makeMask(1080, 1920, inside(600, 500, 900, 1800));
+    const mask = makeMask(108, 192, inside(60, 50, 90, 180));
     for (const strategy of STRATEGIES) {
       const rect = findSmartCropRect(mask, 1080, 1920, {
         strategy,
@@ -177,8 +210,36 @@ describe('findSmartCropRect', () => {
     }
   });
 
+  it('keeps the face of a close-up portrait in a wide output', () => {
+    // 800x1200 のバストアップ（被写体が画像の下へ続く）→ 16:9。
+    // 上端に揃えると目から上しか入らず、実写で確認した顔の範囲（目 410〜口 600）が切れる
+    const mask = makeMask(
+      80,
+      120,
+      (x, y) => inside(16, 3, 57, 70)(x, y) || inside(0, 70, 80, 120)(x, y)
+    );
+    const rect = findSmartCropRect(mask, 800, 1200, {
+      strategy: 'subject',
+      targetWidth: 1600,
+      targetHeight: 900,
+    });
+    expect(rect).toEqual({ x: 0, y: 175, width: 800, height: 450 });
+  });
+
+  it('keeps the skyline when a landscape fills the bottom of the image', () => {
+    // 山と雲海がひとつの被写体として検出された実写の例。寄りの写真として扱うと山頂が切れる
+    const mask = makeMask(160, 100, inside(0, 30, 160, 100));
+    const rect = findSmartCropRect(mask, 1600, 1000, {
+      strategy: 'subject',
+      targetWidth: 1500,
+      targetHeight: 500,
+    });
+    // 上端 300 に余白 50（短辺 1000 の 5%）
+    expect(rect).toMatchObject({ x: 0, y: 250, width: 1600, height: 533 });
+  });
+
   it('centers horizontally on a subject that is too wide for the output', () => {
-    const mask = makeMask(1920, 1080, inside(100, 400, 1500, 700));
+    const mask = makeMask(192, 108, inside(10, 40, 150, 70));
     const rect = findSmartCropRect(mask, 1920, 1080, {
       strategy: 'subject',
       targetWidth: 1080,
