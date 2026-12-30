@@ -831,4 +831,28 @@ describe('useImageProcessor - batch lifecycle', () => {
 
     unmount();
   });
+
+  it('clears the loading status when the feature is turned off before the model is ready', () => {
+    setBackgroundRemoval(true);
+    const { unmount } = renderHook(() => useImageProcessor());
+    act(() =>
+      currentWorker().emit({
+        type: 'progress',
+        payload: { status: 'loading', progress: 10, message: 'モデルをダウンロード中...' },
+      })
+    );
+    expect(useImageStore.getState().modelState.status).toBe('loading');
+
+    act(() => useImageStore.getState().setBackgroundRemoval(false));
+
+    expect(currentWorker().terminated).toBe(true);
+    expect(useImageStore.getState().modelState).toEqual({
+      status: 'idle',
+      progress: 0,
+      message: '',
+      device: null,
+    });
+
+    unmount();
+  });
 });

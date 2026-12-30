@@ -198,26 +198,20 @@ export const useImageProcessor = () => {
       workerRef.current.postMessage({ type: 'init' });
     }
 
-    // モデルを使う機能がすべて無効になった場合はWorkerを終了
-    if (!needsModel && workerRef.current) {
-      workerRef.current.terminate();
-      workerRef.current = null;
-      modelReadyRef.current = false;
-      rejectAllPending(new BatchAbortedError('AI処理が無効化されました'));
-      setModelState({
-        status: 'idle',
-        progress: 0,
-        message: '',
-        device: null,
-      });
-    }
-
+    // モデルを使う機能がすべて無効になったときも、ここで Worker を終了する。
+    // クリーンアップは次の effect 本体より先に走るので、本体側では後始末できない
     return () => {
       if (workerRef.current) {
         workerRef.current.terminate();
         workerRef.current = null;
         modelReadyRef.current = false;
         rejectAllPending(new BatchAbortedError('Workerが終了しました'));
+        setModelState({
+          status: 'idle',
+          progress: 0,
+          message: '',
+          device: null,
+        });
       }
     };
   }, [needsModel, setModelState, rejectAllPending]);
