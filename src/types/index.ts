@@ -76,6 +76,17 @@ export interface ProcessingSettings {
   enableBackgroundRemoval: boolean;
 }
 
+/** 被写体の置き方。subject: 中央 / rule-of-thirds: 三分割線の交点 */
+export type SmartCropStrategy = 'subject' | 'rule-of-thirds';
+
+/** 元画像から切り抜く範囲（px） */
+export interface CropRect {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
 export type WatermarkPosition = 'bottomRight' | 'bottomLeft' | 'center' | 'topRight' | 'topLeft';
 
 // ===== モデル状態 =====

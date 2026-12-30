@@ -1,4 +1,4 @@
-import type { WatermarkPosition } from '../types';
+import type { CropRect, WatermarkPosition } from '../types';
 import { SNS_PRESETS } from '../constants/presets';
 import type { SNSPresetKey } from '../types';
 
@@ -34,6 +34,25 @@ export const resizeImage = (
   }
 
   ctx.drawImage(img, offsetX, offsetY, drawWidth, drawHeight);
+  return canvas;
+};
+
+/**
+ * 指定した範囲を切り抜き、出力サイズに合わせて描画する
+ */
+export const cropAndResize = (
+  source: CanvasImageSource,
+  rect: CropRect,
+  targetWidth: number,
+  targetHeight: number
+): HTMLCanvasElement => {
+  const canvas = document.createElement('canvas');
+  canvas.width = targetWidth;
+  canvas.height = targetHeight;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) throw new Error('Canvas context not available');
+
+  ctx.drawImage(source, rect.x, rect.y, rect.width, rect.height, 0, 0, targetWidth, targetHeight);
   return canvas;
 };
 
