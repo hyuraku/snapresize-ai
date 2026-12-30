@@ -213,6 +213,23 @@ test.describe('SnapResize AI - Image Processing E2E Tests', () => {
     await expect(page.getByText(/初回は(44|88|176)MBのモデルをダウンロードします/)).toBeVisible();
     await expect(page.getByTestId('settingsSummary')).toContainText('背景除去');
   });
+
+  test('should toggle smart crop options and select a composition', async ({ page }) => {
+    await expect(page.getByTestId('smartCropOptions')).toHaveCount(0);
+
+    await page.getByTestId('smartCropToggle').click();
+
+    // 背景除去が OFF でも、同じモデルのダウンロード案内が出る
+    await expect(page.getByText(/初回は(44|88|176)MBのモデルをダウンロードします/)).toBeVisible();
+    await expect(page.getByTestId('settingsSummary')).toContainText('スマートクロップ');
+    await expect(page.locator('input[value="subject"]')).toBeChecked();
+
+    await page.getByText('三分割構図').click();
+    await expect(page.locator('input[value="rule-of-thirds"]')).toBeChecked();
+
+    await page.getByTestId('smartCropToggle').click();
+    await expect(page.getByTestId('smartCropOptions')).toHaveCount(0);
+  });
 });
 
 test.describe('Accessibility Tests', () => {

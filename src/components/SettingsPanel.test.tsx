@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach } from 'vitest';
-import { act, render, screen } from '@testing-library/react';
+import { act, render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { SettingsPanel } from './SettingsPanel';
 import { useImageStore } from '../store/imageStore';
@@ -117,5 +117,62 @@ describe('SettingsPanel - custom output size', () => {
 
     expect(widthInput()).toHaveValue(640);
     expect(heightInput()).toHaveValue(480);
+  });
+});
+
+describe('SettingsPanel - smart crop', () => {
+  beforeEach(() => {
+    useImageStore.setState({
+      settings: { ...initialSettings },
+      modelState: { status: 'ready', progress: 100, message: '', device: 'wasm' },
+    });
+  });
+
+  it('turns on smart crop and lets the user pick a composition', async () => {
+    const user = userEvent.setup();
+    render(<SettingsPanel lang="ja" />);
+    expect(screen.queryByTestId('smartCropOptions')).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole('switch', { name: 'AIで被写体に合わせて切り抜く' }));
+
+    expect(useImageStore.getState().settings.enableSmartCrop).toBe(true);
+    expect(screen.getByTestId('settingsSummary')).toHaveTextContent('スマートクロップ');
+    const strategies = screen.getByRole('radiogroup', { name: 'スマートクロップ' });
+    expect(within(strategies).getByRole('radio', { name: '被写体を中央に' })).toBeChecked();
+
+    await user.click(within(strategies).getByRole('radio', { name: '三分割構図' }));
+    expect(useImageStore.getState().settings.smartCropStrategy).toBe('rule-of-thirds');
+  });
+
+  it('shows the model download note and status once, whichever feature needs the model', () => {
+    const { rerender } = render(<SettingsPanel lang="ja" />);
+    const note = /のモデルをダウンロードします/;
+    expect(screen.queryByText(note)).not.toBeInTheDocument();
+    expect(screen.queryByTestId('modelReady')).not.toBeInTheDocument();
+
+    for (const [enableBackgroundRemoval, enableSmartCrop] of [
+      [false, true],
+      [true, false],
+      [true, true],
+    ] as const) {
+      act(() =>
+        useImageStore.setState({
+          settings: { ...initialSettings, enableBackgroundRemoval, enableSmartCrop },
+        })
+      );
+      rerender(<SettingsPanel lang="ja" />);
+      expect(screen.getAllByText(note)).toHaveLength(1);
+      expect(screen.getAllByTestId('modelReady')).toHaveLength(1);
+    }
+  });
+
+  it('is translated into English', () => {
+    useImageStore.setState({ settings: { ...initialSettings, enableSmartCrop: true } });
+    render(<SettingsPanel lang="en" />);
+
+    expect(screen.getByRole('switch', { name: 'Crop around the subject with AI' })).toBeChecked();
+    expect(screen.getByRole('radio', { name: 'Center the subject' })).toBeInTheDocument();
+    expect(screen.getByRole('radio', { name: 'Rule of thirds' })).toBeInTheDocument();
+    expect(screen.getByText(/If no subject is found/)).toBeInTheDocument();
   });
 });
